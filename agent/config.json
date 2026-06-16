@@ -1,0 +1,18 @@
+{
+  "device_id": "94ee059335e587e501cc4bf90613e0814f00a7b08bc7c648fd865a2af6a22cc2",
+  "hostname": "TEST",
+  "server_url": "https://192.168.56.1:8443",
+  "ca_cert": "../certs/ca.crt",
+  "client_cert": "../certs/agent.crt",
+  "client_key": "../certs/agent.key",
+  "sync_interval_seconds": 30,
+  "monitor_poll_interval_seconds": 5,
+  "watch_paths": [
+    "C:\\Users",
+    "C:\\Windows\\System32"
+  ],
+  "sqlite_db_path": "edr_buffer.db",
+  "anomaly_model_path": "model.h5",
+  "anomaly_window_size": 200,
+  "log_level": "INFO"
+}

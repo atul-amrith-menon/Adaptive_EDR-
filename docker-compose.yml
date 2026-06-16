@@ -1,0 +1,59 @@
+services:
+  # ── MySQL ────────────────────────────────────────────────────────────────
+  mysql:
+    image: mysql:8.3
+    container_name: edr_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root_secret
+      MYSQL_DATABASE: edr_db
+      MYSQL_USER: edr_user
+      MYSQL_PASSWORD: "1234"
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: [ "CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "edr_user", "-p1234" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Cloud Brain ──────────────────────────────────────────────────────────
+  cloud:
+    build:
+      context: ./cloud
+      dockerfile: Dockerfile
+    container_name: edr_cloud
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: edr_user
+      MYSQL_PASSWORD: "1234"
+      MYSQL_DATABASE: edr_db
+      GROQ_API_KEY: ${GROQ_API_KEY}
+      GROQ_MODEL: llama-3.3-70b-versatile
+      GROQ_BASE_URL: ${GROQ_BASE_URL}
+      LOG_LEVEL: INFO
+      DEBUG: "false"
+      APP_PORT: 8443
+      TLS_CERT_FILE: /certs/server.crt
+      TLS_KEY_FILE: /certs/server.key
+      CA_CERT_FILE: /certs/ca.crt
+    volumes:
+      - ./certs:/certs:ro
+    ports:
+      - "8443:8443"
+    command: >
+      uvicorn main:app
+        --host 0.0.0.0
+        --port 8443
+        --ssl-certfile /certs/server.crt
+        --ssl-keyfile  /certs/server.key
+
+volumes:
+  mysql_data:

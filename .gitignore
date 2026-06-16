@@ -1,0 +1,25 @@
+# Secrets and configuration
+.env
+*.env
+
+# Certificates (keep public certs/scripts, ignore private keys)
+certs/*.key
+certs/*.srl
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+env/
+venv/
+ENV/
+
+# Databases & local logs
+agent/edr_buffer.db
+agent/edr_agent.log
+mysql_data/
+
+# OS files
+.DS_Store
+Thumbs.db

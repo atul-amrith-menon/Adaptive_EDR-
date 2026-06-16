@@ -1,0 +1,62 @@
+# Advanced EDR Enhancements: Implementation Walkthrough
+
+The EDR system has been successfully upgraded to support advanced threat hunting, self-correcting AI policies, and human-in-the-loop controls. All modifications preserve the existing mTLS, WSS, and SQLite buffering functionality.
+
+## 1. Cloud-Side Upgrades
+
+### Database Models & Schemas
+We introduced three new tables to the database to support the new features:
+* **`HITLPending`**: Tracks decisions where the AI model's confidence was ambiguous (0.50 – 0.79) and requires a human operator to review.
+* **`AuditLog`**: An immutable ledger of every significant action taken by the local agent, the AI, or a human operator.
+* **`PolicyCorrectionLog`**: Tracks instances where an enforcement action failed and the AI self-corrected the policy.
+
+The Pydantic schemas in `cloud/schemas.py` were also updated to provide proper serialization for these new resources.
+
+### AI Self-Correction (`cloud/policy_corrector.py`)
+We implemented the `PolicyCorrector` module that leverages Groq to analyze failed enforcement actions. 
+* If the agent ACKs a command with `success=False`, the Cloud Brain extracts the last 20 telemetry events for the device.
+* It passes this context along with the current policy to the Groq LLM.
+* The LLM responds with a structured JSON containing a corrected policy.
+* The system saves the new policy and automatically pushes it to the agent via WebSocket. If it fails 3 times (`MAX_RETRIES`), it escalates the failure to the HITL queue.
+
+### Universal Auditing (`cloud/auditor.py`)
+We created a stateless `Auditor` module that writes directly to the `AuditLog` table. This module ensures that all verdicts from Groq, human approvals/denials from the HITL queue, and agent ACKs are durably logged.
+
+### API Wiring (`cloud/api.py`)
+* **Ingest Handler**: Modified to interpret the Groq `confidence` score. If confidence is `>= 0.80`, it pushes the command immediately. If it's between `0.50` and `0.79`, it buffers the event into the new `HITLPending` table.
+* **WebSocket Handler**: Modified `_persist_ack` to trigger the `PolicyCorrector` whenever an enforcement action fails.
+* **New Endpoints**: 
+  - `GET /hitl/pending`
+  - `POST /hitl/{item_id}/approve`
+  - `POST /hitl/{item_id}/deny`
+  - `GET /audit/{device_id}`
+
+## 2. Agent-Side Upgrades
+
+### Priority Telemetry Buffering (`agent/sync.py`)
+* The `pending_logs` SQLite table was modified to include a `priority` column.
+* Introduced `enqueue_priority()` which writes critical events with a high priority (`10`) and spawns a background thread to immediately flush them to the cloud via the `/ingest` endpoint, bypassing the normal sync schedule.
+
+### Contextual Awareness & Escalation Band (`agent/anomaly.py`)
+* **Escalation Band**: Modified `is_anomalous` to return a 3-tuple `(is_anomalous, score, requires_cloud_escalation)`. Scores between `0.5` and `0.85` trigger immediate cloud escalation.
+* **Contextual Awareness**: Introduced the `ContextualAwarenessChecker` which applies additive score boosts for suspicious behavior:
+  - `+0.5` for shells/scripting interpreters spawned by Office or Browser processes.
+  - `+0.4` for executables running from the `%TEMP%` directory.
+  - `+0.15` for processes spawning during off-hours (01:00 - 05:00).
+
+### Honey Tokens (`agent/honey_token.py`)
+* Implemented the `HoneyTokenMonitor` that creates decoy files (`passwords.txt`, `network_keys.txt`) and a decoy registry key (`HKCU\Software\EDR_Monitor\honeypot`).
+* Any filesystem access to the decoy files (via `watchdog`) or modifications to the registry key immediately bypass normal scoring and emit a `honey_trigger` event with a maximum anomaly score of `1.0`. 
+* These events are routed directly to the priority queue in `sync.py`.
+
+### Safe Enforcement (`agent/enforcer.py` & `agent/monitor.py`)
+* **Process Monitor**: Updated to capture the parent process ID (`ppid`) and resolve the `parent_name` within the telemetry snapshot, feeding this data to the `ContextualAwarenessChecker`.
+* **OS Whitelist**: Updated `Enforcer` with a hardcoded `WHITELIST` (e.g., `svchost.exe`, `lsass.exe`, `csrss.exe`) to prevent the agent from accidentally suspending or killing critical system binaries.
+
+## 3. Verification
+
+* The Docker Compose environment was restarted cleanly.
+* SQLAlchemy executed the migration automatically via `Base.metadata.create_all`, and the new tables are active.
+* The API health check confirms `database: True` indicating a healthy and active system.
+
+The EDR System is now fully equipped for live testing on your VirtualBox instance!
