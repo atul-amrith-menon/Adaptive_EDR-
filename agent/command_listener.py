@@ -197,34 +197,42 @@ class CommandListener:
         command_id = command.get("command_id", "unknown")
         logger.info("CommandListener: received command action=%r id=%s", action, command_id)
 
-        if action in ("kill", "terminate"):
-            pid = int(command.get("pid", 0))
-            success, message = self._enforcer.eliminate_process(pid)
-            enf_event = self._enforcer.build_enforcement_event("kill", pid, success, message)
-            self._sync.enqueue(enf_event)
+        success = False
+        message = ""
 
-        elif action == "suspend":
-            pid = int(command.get("pid", 0))
-            success, message = self._enforcer.sandbox_process(pid)
-            enf_event = self._enforcer.build_enforcement_event("suspend", pid, success, message)
-            self._sync.enqueue(enf_event)
+        try:
+            if action in ("kill", "terminate"):
+                pid = int(command.get("pid", 0))
+                success, message = self._enforcer.eliminate_process(pid)
+                enf_event = self._enforcer.build_enforcement_event("kill", pid, success, message)
+                self._sync.enqueue(enf_event)
 
-        elif action == "update_policy":
-            policy: dict[str, Any] = command.get("policy", {})
-            try:
-                self._cfg.update(policy)
-                success, message = True, "Policy updated successfully."
-                logger.info("CommandListener: policy updated.")
-            except Exception as exc:  # noqa: BLE001
-                success, message = False, str(exc)
-                logger.error("CommandListener: policy update failed — %s", exc)
+            elif action == "suspend":
+                pid = int(command.get("pid", 0))
+                success, message = self._enforcer.sandbox_process(pid)
+                enf_event = self._enforcer.build_enforcement_event("suspend", pid, success, message)
+                self._sync.enqueue(enf_event)
 
-        elif action == "ping":
-            success, message = True, "pong"
+            elif action == "update_policy":
+                policy: dict[str, Any] = command.get("policy", {})
+                try:
+                    self._cfg.update(policy)
+                    success, message = True, "Policy updated successfully."
+                    logger.info("CommandListener: policy updated.")
+                except Exception as exc:  # noqa: BLE001
+                    success, message = False, str(exc)
+                    logger.error("CommandListener: policy update failed — %s", exc)
 
-        else:
-            logger.warning("CommandListener: unknown action %r — ignoring.", action)
-            success, message = False, f"Unknown action: {action!r}"
+            elif action == "ping":
+                success, message = True, "pong"
+
+            else:
+                logger.warning("CommandListener: unknown action %r — ignoring.", action)
+                success, message = False, f"Unknown action: {action!r}"
+        except Exception as exc:  # noqa: BLE001
+            logger.error("CommandListener: error executing command action=%s — %s", action, exc, exc_info=True)
+            success = False
+            message = f"Error executing command: {exc}"
 
         # ── Send ACK back over the SAME WebSocket (bidirectional advantage) ──
         ack = {

@@ -36,7 +36,7 @@ services:
       MYSQL_PASSWORD: "1234"
       MYSQL_DATABASE: edr_db
       GROQ_API_KEY: ${GROQ_API_KEY}
-      GROQ_MODEL: llama-3.3-70b-versatile
+      GROQ_MODEL: ${GROQ_MODEL}
       GROQ_BASE_URL: ${GROQ_BASE_URL}
       LOG_LEVEL: INFO
       DEBUG: "false"

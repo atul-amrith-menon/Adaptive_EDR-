@@ -306,6 +306,9 @@ class AnomalyDetector:
         Uses the TF autoencoder (reconstruction error) if loaded, otherwise
         falls back to the heuristic scorer. Applies contextual awareness boosts.
         """
+        if event.get("event_type") == "honey_trigger":
+            return 1.0
+
         payload = event.get("payload", {})
         name_lower = str(payload.get("name") or "").lower()
         cmdline = str(payload.get("cmdline") or "")
