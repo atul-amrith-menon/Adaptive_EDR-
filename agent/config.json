@@ -11,8 +11,9 @@
     "C:\\Users",
     "C:\\Windows\\System32"
   ],
-  "sqlite_db_path": "edr_buffer.db",
+  "sqlite_db_path": "C:\\edr_buffer.db",
   "anomaly_model_path": "model.h5",
   "anomaly_window_size": 200,
-  "log_level": "INFO"
+  "log_level": "INFO",
+  "anomaly_score_threshold": 0.3
 }

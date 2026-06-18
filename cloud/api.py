@@ -168,15 +168,7 @@ async def ingest(
         )
         db.add(device)
         logger.info("Ingest: new device registered — %s (%s)", body.device_id[:16], body.hostname)
-    else:
-        device.hostname = body.hostname
-        device.last_seen = datetime.datetime.utcnow()
-        if body.os_version:
-            device.os_version = body.os_version
-        if body.agent_version:
-            device.agent_version = body.agent_version
-
-    db.flush()  # Ensure device row exists before FK references
+        db.flush()  # Ensure device row exists before FK references
 
     # ── 2. Insert telemetry log rows ──────────────────────────────────
     log_rows: list[TelemetryLog] = []
@@ -203,23 +195,31 @@ async def ingest(
             )
             
     db.flush()  # Assign IDs
-
-    # ── 3. AI decision ────────────────────────────────────────────────
+    
+    # Extract context needed for the LLM before committing
+    first_seen_str = str(device.first_seen)
+    last_seen_str = str(device.last_seen)
+    log_ids = [row.id for row in log_rows]
+    
     # Fetch current policy context for this device
     policy_row = db.execute(
         select(SecurityPolicy).where(
             (SecurityPolicy.device_id == body.device_id)
             | (SecurityPolicy.device_id.is_(None))
-        ).order_by(SecurityPolicy.device_id.desc())  # device-specific takes priority
+        ).order_by(SecurityPolicy.device_id.desc())
     ).scalar_one_or_none()
     policy_context: dict[str, Any] = policy_row.config_json if policy_row else {}
+    
+    # Commit transaction to release all DB row locks before calling the LLM
+    db.commit()
 
+    # ── 3. AI decision ────────────────────────────────────────────────
     device_context: dict[str, Any] = {
         "device_id": body.device_id,
         "hostname": body.hostname,
         "os_version": body.os_version,
-        "first_seen": str(device.first_seen),
-        "last_seen": str(device.last_seen),
+        "first_seen": first_seen_str,
+        "last_seen": last_seen_str,
     }
 
     engine = get_decision_engine()
@@ -227,14 +227,19 @@ async def ingest(
         body.events, device_context, policy_context
     )
 
-    # ── 4. Persist verdicts ───────────────────────────────────────────
+    # ── 4. Persist verdicts (New Transaction) ───────────────────────────
     ws = get_ws_manager()
+    commands_to_send = []
     for verdict in verdicts:
         idx = verdict.event_index
-        if 0 <= idx < len(log_rows):
-            log_rows[idx].verdict = verdict.action
-            log_rows[idx].verdict_reason = verdict.reason
-            log_rows[idx].verdict_confidence = verdict.confidence
+        log_id = log_ids[idx] if 0 <= idx < len(log_ids) else None
+        
+        if log_id:
+            row = db.get(TelemetryLog, log_id)
+            if row:
+                row.verdict = verdict.action
+                row.verdict_reason = verdict.reason
+                row.verdict_confidence = verdict.confidence
 
         Auditor.record_verdict(
             db=db,
@@ -250,7 +255,7 @@ async def ingest(
             if 0.50 <= verdict.confidence < 0.80:
                 hitl = HITLPending(
                     device_id=body.device_id,
-                    log_id=log_rows[idx].id if 0 <= idx < len(log_rows) else None,
+                    log_id=log_id,
                     proposed_action=verdict.action,
                     target_pid=verdict.target_pid,
                     ai_reason=verdict.reason,
@@ -263,28 +268,32 @@ async def ingest(
                     body.device_id[:16], verdict.target_pid, verdict.confidence
                 )
             elif verdict.confidence >= 0.80:
-                cmd_id = await ws.send_command(
-                    device_id=body.device_id,
-                    action=verdict.action,
-                    pid=verdict.target_pid,
-                    reason=verdict.reason,
-                )
-                logger.warning(
-                    "Ingest: AI verdict=%s pid=%s device=%s — command_id=%s",
-                    verdict.action, verdict.target_pid, body.device_id[:16], cmd_id
-                )
                 # Record enforcement intent
                 enf = EnforcementAction(
                     device_id=body.device_id,
-                    log_id=log_rows[idx].id if 0 <= idx < len(log_rows) else None,
+                    log_id=log_id,
                     action_type=verdict.action,
                     target_pid=verdict.target_pid,
                     success=False,  # Will be updated when agent ACKs via WS
                     triggered_by="ai",
                 )
                 db.add(enf)
+                commands_to_send.append((verdict.action, verdict.target_pid, verdict.reason))
 
     db.commit()
+
+    # Now that the transaction is committed, we can safely send the commands via WebSocket
+    for action, pid, reason in commands_to_send:
+        cmd_id = await ws.send_command(
+            device_id=body.device_id,
+            action=action,
+            pid=pid,
+            reason=reason,
+        )
+        logger.warning(
+            "Ingest: AI verdict=%s pid=%s device=%s — command_id=%s",
+            action, pid, body.device_id[:16], cmd_id
+        )
 
     return IngestResponse(
         device_id=body.device_id,
@@ -473,7 +482,7 @@ async def agent_ws_endpoint(device_id: str, websocket: WebSocket) -> None:
             db.commit()
 
             # Trigger policy corrector if an enforcement command failed
-            if not record.success and enf and enf.action_type in ("kill", "suspend"):
+            if not record.success and enf and enf.action_type in ("terminate", "suspend"):
                 import asyncio
                 async def run_corrector() -> None:
                     from database import SessionLocal

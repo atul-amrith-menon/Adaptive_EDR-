@@ -31,8 +31,6 @@ settings = get_settings()
 # Minimum anomaly score to escalate to the LLM (saves tokens for low-risk events)
 _ESCALATION_THRESHOLD = 0.4
 
-# System prompt — defines the AI's role and output format.
-# Wrapped in a top-level object to guarantee compliance with Groq JSON mode.
 _SYSTEM_PROMPT = """\
 You are a Cybersecurity AI operating inside an Endpoint Detection and Response (EDR) system.
 
@@ -57,7 +55,8 @@ Guidelines:
 - "terminate": Confident the process is malicious. Include target_pid if applicable.
 - "resume":    Previously suspended process is now deemed safe.
 - "monitor":   Insufficient evidence; continue watching.
-- Be conservative. Only choose "terminate" when confidence >= 0.85.
+- Only choose "terminate" when your own verdict confidence is high (>= 0.85).
+- Note: The "anomaly_score" in the event payload (e.g. 0.70) is just a local heuristic score. Do not treat the "anomaly_score" as a threshold. Any process escalated to you is already flagged as suspicious, and you should evaluate the command line arguments ("cmdline") independently. If the command line contains clearly malicious actions (like net user /add, net localgroup administrators /add, deleting shadow copies with vssadmin, etc.), you MUST choose "terminate" with high confidence.
 - Consider the device context (hostname, history) and current policy.
 - Respond ONLY with the JSON object. No prose, no markdown fences.
 """
